@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Karaoke Tycoon</title>
+<style>
+  html,body{height:100%;margin:0}
+  body{display:grid;place-items:center;background:#0b0418;color:#fbf3ff;font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;text-align:center}
+  #box{max-width:340px;padding:24px}
+  .logo{font-weight:900;font-size:1.8rem;letter-spacing:.5px;text-shadow:0 0 8px #ff3ea5,0 0 18px #ff3ea5}
+  .logo span{color:#3ff0ff;text-shadow:0 0 8px #3ff0ff,0 0 18px #3ff0ff}
+  .spin{width:34px;height:34px;margin:22px auto 14px;border-radius:50%;border:4px solid #3d2470;border-top-color:#ff3ea5;animation:sp .9s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  p{color:#b9a3d9;line-height:1.4;margin:6px 0}
+  .btns{display:flex;flex-direction:column;gap:10px;align-items:center;margin-top:14px}
+  button{min-height:44px;padding:8px 22px;border:0;border-radius:12px;font:inherit;font-weight:800;color:#06281a;background:linear-gradient(180deg,#5dffb4,#1fcf7f);cursor:pointer}
+  button.sec{color:#fbf3ff;background:#2a194d;border:1px solid #5b3b99}
+  .off .spin{display:none}
+  @media (prefers-reduced-motion:reduce){.spin{animation:none}}
+</style>
+</head>
+<body>
+<div id="box">
+  <div class="logo">Karaoke <span>Tycoon</span></div>
+  <div class="spin"></div>
+  <p id="msg">Loading the latest version&#x2026;</p>
+  <div class="btns">
+    <button id="playCached" class="sec" hidden>Play saved version now</button>
+    <button id="retry" hidden>Try again</button>
+  </div>
+  <noscript><p>This game needs JavaScript turned on.</p></noscript>
+</div>
+<script>
+/* Karaoke Tycoon loader (v3.1.0). Download this file once and keep it: it fetches the newest game from the Apps Script web app
+   every time it opens, caches big updates in IndexedDB (with a localStorage fallback) for offline play, and runs the game in this
+   same page so your saves stay where they always were. */
+(function () {
+  'use strict';
+  const EXEC = 'https://script.google.com/macros/s/AKfycbxAWLt7qCAJKnfaKIfYT-n2iv_aVsb97gjqiBQaTORFuzXRjOl1iRGbgVlB-S1S0vQJ/exec';
+  const CACHE_KEY = 'ktLoaderCache';
+  const DB_NAME = 'ktLoaderDB', STORE = 'cache', IDB_KEY = 'latest';
+  const T_FIRST = 30000, T_CACHED = 20000, T_OFFER_CACHED = 5000;
+  const $ = id => document.getElementById(id);
+
+  function looksLikeGame(h) {
+    return typeof h === 'string' && h.length > 1000 && /<html/i.test(h) && h.indexOf('window.KT') >= 0 && h.indexOf('\u00c3') < 0 && scriptsCompile(h);
+  }
+  function scriptsCompile(h) {
+    const re = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi; let m;
+    try {
+      while ((m = re.exec(h))) {
+        if (/\bsrc\s*=/i.test(m[1]) || /type\s*=\s*["']?(application\/(ld\+)?json|importmap)/i.test(m[1])) continue;
+        new Function(m[2]);
+      }
+    } catch (e) { return false; }
+    return true;
+  }
+
+  function openDb() {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') return reject(new Error('no idb'));
+      try {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error('idb open error'));
+      } catch (e) { reject(e); }
+    });
+  }
+
+  function readIdb() {
+    return openDb().then(db => new Promise(resolve => {
+      try {
+        const tx = db.transaction(STORE, 'readonly');
+        const req = tx.objectStore(STORE).get(IDB_KEY);
+        req.onsuccess = () => { db.close(); resolve(req.result || null); };
+        req.onerror = () => { db.close(); resolve(null); };
+      } catch (e) { try { db.close(); } catch (e2) {} resolve(null); }
+    })).catch(() => null);
+  }
+
+  function writeIdb(rec) {
+    return openDb().then(db => new Promise((resolve, reject) => {
+      try {
+        const tx = db.transaction(STORE, 'readwrite');
+        tx.objectStore(STORE).put(rec, IDB_KEY);
+        tx.oncomplete = () => { db.close(); resolve(true); };
+        tx.onerror = () => { db.close(); reject(tx.error || new Error('idb write error')); };
+      } catch (e) { try { db.close(); } catch (e2) {} reject(e); }
+    }));
+  }
+
+  function readLs() {
+    try {
+      const c = JSON.parse(localStorage.getItem(CACHE_KEY));
+      if (c && typeof c.version === 'string' && typeof c.html === 'string') return c;
+    } catch (e) {}
+    return null;
+  }
+
+  function validCache(c) {
+    return c && typeof c.version === 'string' && looksLikeGame(c.html) ? c : null;
+  }
+
+  function readCache() {
+    return readIdb().then(c => {
+      const ok = validCache(c);
+      if (ok) return ok;
+      return validCache(readLs());
+    });
+  }
+
+  function writeCache(c) {
+    const rec = { version: c.version, html: c.html, at: Date.now() };
+    return writeIdb(rec).then(() => {
+      try { localStorage.removeItem(CACHE_KEY); } catch (e) {}
+      return true;
+    }).catch(() => {
+      try { localStorage.setItem(CACHE_KEY, JSON.stringify(rec)); } catch (e) {}
+      return false;
+    });
+  }
+
+  let ran = false, activeAc = null;
+  function run(c) {
+    if (ran) return false;
+    try {
+      document.open(); document.write(c.html); document.close();
+      ran = true; return true;
+    } catch (e) {
+      try { document.close(); } catch (e2) {}
+      return false;
+    }
+  }
+  function offline() {
+    document.body.className = 'off';
+    $('msg').textContent = 'Connect to the internet once to download the game. After that it also works offline.';
+    $('playCached').hidden = true;
+    $('retry').hidden = false;
+  }
+  function fetchGame(have, ms) {
+    const ac = typeof AbortController === 'function' ? new AbortController() : null;
+    activeAc = ac;
+    const t = setTimeout(() => ac && ac.abort(), ms);
+    const url = EXEC + '?action=game' + (have ? '&have=' + encodeURIComponent(have) : '');
+    return fetch(url, { cache: 'no-store', redirect: 'follow', credentials: 'omit', signal: ac ? ac.signal : undefined })
+      .then(r => { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+      .finally(() => { clearTimeout(t); if (activeAc === ac) activeAc = null; });
+  }
+
+  function start() {
+    document.body.className = '';
+    $('retry').hidden = true;
+    $('playCached').hidden = true;
+    $('msg').textContent = 'Loading the latest version\u2026';
+
+    readCache().then(cache => {
+      let offerTimer = null;
+      if (cache) {
+        $('playCached').onclick = () => {
+          if (ran) return;
+          if (offerTimer) clearTimeout(offerTimer);
+          if (activeAc) try { activeAc.abort(); } catch (e) {}
+          run(cache);
+        };
+        offerTimer = setTimeout(() => {
+          if (!ran) {
+            $('msg').textContent = 'Still downloading the latest update\u2026';
+            $('playCached').hidden = false;
+          }
+        }, T_OFFER_CACHED);
+      }
+
+      return fetchGame(cache && cache.version, cache ? T_CACHED : T_FIRST).then(j => {
+        if (offerTimer) clearTimeout(offerTimer);
+        if (ran) return;
+        if (!j || j.ok !== true || typeof j.version !== 'string') throw new Error('bad answer');
+        if (j.same === true && cache && j.version === cache.version) {
+          if (run(cache)) return;
+          throw new Error('cached game failed');
+        }
+        if (!looksLikeGame(j.html)) throw new Error('bad game');
+        const c = { version: j.version, html: j.html };
+        // Save to IndexedDB before document.write replaces the page so big builds persist offline.
+        return writeCache(c).then(() => {
+          if (!run(c)) throw new Error('game failed to start');
+        });
+      }).catch(() => {
+        if (offerTimer) clearTimeout(offerTimer);
+        if (ran) return;
+        if (cache && run(cache)) return;
+        offline();
+      });
+    });
+  }
+
+  $('retry').addEventListener('click', start);
+  start();
+})();
+</script>
+</body>
+</html>
